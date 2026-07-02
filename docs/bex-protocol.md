@@ -1,9 +1,7 @@
 # BEX Protocol Design
 
 This document defines the JSON protocol used between the Python MCP server and
-the future Baltamatica BEX plugin. It is intentionally small for PR6: the Python
-client can be tested against a mock TCP server, while the real C plugin remains
-out of scope until PR7.
+the Baltamatica BEX plugin.
 
 ## Goals
 
@@ -21,7 +19,7 @@ out of scope until PR7.
 - Framing: newline-delimited JSON. Each request and response is one JSON object
   followed by `\n`.
 - Request handling: clients send one request at a time on a connection. The
-  server may support pipelining later, but PR6 does not require it.
+  server may support pipelining later.
 - Timeout: the Python client applies one timeout to connect, write, and read the
   response.
 
@@ -147,9 +145,9 @@ Response:
 
 ### `get_variable`
 
-Return a display representation of one variable. PR6 keeps the result aligned
-with CLI mode by returning text in `output`; structured JSON values are planned
-for PR8.
+Return a display representation of one variable. The result is returned as text
+in `output`; structured JSON values can be added later without changing the
+basic method contract.
 
 Request:
 
@@ -226,7 +224,7 @@ SDK notes that matter for PR7:
   explicitly execute commands in the base workspace where possible.
 - The SDK manual warns callers to validate command strings themselves; the BEX
   plugin should treat protocol input as untrusted.
-- `bxArrayToCStr` can be slow for large arrays. PR8 should add output limits
-  before using it for full variable serialization.
+- `bxArrayToCStr` can be slow for large arrays. The bridge limits text output;
+  binary matrix transfer can be added later for large values.
 
-The exact C implementation, SDK include paths, and build settings belong to PR7.
+The C implementation lives in `bex/mcp_bridge.c`.

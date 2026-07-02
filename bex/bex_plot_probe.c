@@ -16,9 +16,16 @@
 #include "bex/bex.h"
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-#define PROBE_STATUS_FILE "/tmp/baltamatica_mcp_bex_plot_probe.txt"
+#define PROBE_STATUS_FILE_NAME "baltamatica_mcp_bex_plot_probe.txt"
+#define PROBE_STATUS_PATH_SIZE 4096
 #define PROBE_EXPR_BUFFER_SIZE 4096
+
+#ifndef _WIN32
+#define PROBE_STATUS_FILE "/tmp/" PROBE_STATUS_FILE_NAME
+#endif
 
 static const char *DEFAULT_PLOT_EXPR =
     "x = 0:0.1:6.28; "
@@ -28,16 +35,45 @@ static const char *DEFAULT_PLOT_EXPR =
     "title('BEX plot probe'); "
     "drawnow;";
 
+static void probe_status_file_path(char *buffer, size_t buffer_size)
+{
+#ifdef _WIN32
+    const char *temp_dir = getenv("TEMP");
+    const char *separator = "\\";
+    size_t temp_len;
+
+    if (temp_dir == NULL || temp_dir[0] == '\0') {
+        temp_dir = getenv("TMP");
+    }
+    if (temp_dir == NULL || temp_dir[0] == '\0') {
+        temp_dir = ".";
+    }
+
+    temp_len = strlen(temp_dir);
+    if (temp_len > 0 && (temp_dir[temp_len - 1] == '\\' || temp_dir[temp_len - 1] == '/')) {
+        separator = "";
+    }
+
+    snprintf(buffer, buffer_size, "%s%s%s", temp_dir, separator, PROBE_STATUS_FILE_NAME);
+#else
+    snprintf(buffer, buffer_size, "%s", PROBE_STATUS_FILE);
+#endif
+}
+
 static void write_legacy_probe_status(int status, const char *expr)
 {
-    FILE *fp = fopen(PROBE_STATUS_FILE, "w");
+    char status_file[PROBE_STATUS_PATH_SIZE];
+    FILE *fp;
+
+    probe_status_file_path(status_file, sizeof(status_file));
+    fp = fopen(status_file, "w");
     if (fp == NULL) {
-        bxPrintf("BEX plot probe could not write status file: %s\n", PROBE_STATUS_FILE);
+        bxPrintf("BEX plot probe could not write status file: %s\n", status_file);
         return;
     }
 
     fprintf(fp, "status=%d\n", status);
-    fprintf(fp, "status_file=%s\n", PROBE_STATUS_FILE);
+    fprintf(fp, "status_file=%s\n", status_file);
     fprintf(fp, "expr=%s\n", expr);
     fclose(fp);
 }
@@ -81,7 +117,8 @@ static int run_call_plot_probe(void)
 
 static int run_suite_probe(void)
 {
-    FILE *fp = fopen(PROBE_STATUS_FILE, "w");
+    char status_file[PROBE_STATUS_PATH_SIZE];
+    FILE *fp;
     bxArray *evalin_output = 0;
     int eval_expression_status = bxEvalString("1+1;");
     int eval_assignment_status = bxEvalString("bex_probe_value=42;");
@@ -90,16 +127,19 @@ static int run_suite_probe(void)
     int call_plot_status = run_call_plot_probe();
     int core_status = eval_expression_status || evalin_expression_status || call_sin_status;
 
+    probe_status_file_path(status_file, sizeof(status_file));
+    fp = fopen(status_file, "w");
+
     if (evalin_output != 0) {
         bxDestroyArray(evalin_output);
     }
 
     if (fp == NULL) {
-        bxPrintf("BEX plot probe could not write status file: %s\n", PROBE_STATUS_FILE);
+        bxPrintf("BEX plot probe could not write status file: %s\n", status_file);
         return call_plot_status;
     }
 
-    fprintf(fp, "status_file=%s\n", PROBE_STATUS_FILE);
+    fprintf(fp, "status_file=%s\n", status_file);
     fprintf(fp, "eval_expression=%d\n", eval_expression_status);
     fprintf(fp, "eval_assignment=%d\n", eval_assignment_status);
     fprintf(fp, "evalin_expression=%d\n", evalin_expression_status);
@@ -129,6 +169,7 @@ static const char *probe_expression_from_args(int nrhs, const bxArray *prhs[], c
 
 BEX_EXPORT void bexFunction(int nlhs, bxArray *plhs[], int nrhs, const bxArray *prhs[])
 {
+    char status_file[PROBE_STATUS_PATH_SIZE];
     char expr_buffer[PROBE_EXPR_BUFFER_SIZE];
     const char *expr;
     int status;
@@ -142,7 +183,8 @@ BEX_EXPORT void bexFunction(int nlhs, bxArray *plhs[], int nrhs, const bxArray *
     }
 
     bxPrintf("BEX_PLOT_PROBE_STATUS=%d\n", status);
-    bxPrintf("BEX_PLOT_PROBE_STATUS_FILE=%s\n", PROBE_STATUS_FILE);
+    probe_status_file_path(status_file, sizeof(status_file));
+    bxPrintf("BEX_PLOT_PROBE_STATUS_FILE=%s\n", status_file);
 
     if (nlhs > 0) {
         plhs[0] = bxCreateDoubleScalar((double)status);

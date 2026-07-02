@@ -18,10 +18,16 @@ def test_bex_bridge_implements_sdk_entrypoint_and_minimal_methods() -> None:
     assert '#include "bex/bex.h"' in source
     assert '#include "mcp_protocol.h"' in source
     assert "void bexFunction(" in source
-    assert "bxEvalString(request->code)" in source
+    assert "mcp_eval_checked(request->code)" in source
+    assert "bxCallBaltamatica(0, NULL, 1, inputs, \"eval\")" in source
+    assert "bxGetVariableNames(&names, &name_count)" in source
+    assert "bxArrayToCStr(value, BALTAMATICA_MCP_ARRAY_LINE_WIDTH" in source
     assert 'strcmp(request->method, BALTAMATICA_MCP_METHOD_EXECUTE_CODE)' in source
     assert 'strcmp(request->method, BALTAMATICA_MCP_METHOD_RUN_SCRIPT)' in source
     assert 'strcmp(request->method, BALTAMATICA_MCP_METHOD_CLEAR_WORKSPACE)' in source
+    assert 'strcmp(request->method, BALTAMATICA_MCP_METHOD_LIST_VARIABLES)' in source
+    assert 'strcmp(request->method, BALTAMATICA_MCP_METHOD_GET_VARIABLE)' in source
+    assert 'strcmp(request->method, BALTAMATICA_MCP_METHOD_STATUS)' in source
     assert "BALTAMATICA_MCP_METHOD_SHUTDOWN" in source
 
 
@@ -30,8 +36,12 @@ def test_bex_protocol_header_matches_python_defaults() -> None:
 
     assert f"#define BALTAMATICA_MCP_DEFAULT_PORT {DEFAULT_BEX_PORT}" in header
     assert '#define BALTAMATICA_MCP_DEFAULT_HOST "127.0.0.1"' in header
+    assert '#define BALTAMATICA_MCP_METHOD_STATUS "status"' in header
     assert '#define BALTAMATICA_MCP_METHOD_EXECUTE_CODE "execute_code"' in header
+    assert '#define BALTAMATICA_MCP_METHOD_LIST_VARIABLES "list_variables"' in header
+    assert '#define BALTAMATICA_MCP_METHOD_GET_VARIABLE "get_variable"' in header
     assert '#define BALTAMATICA_MCP_ERROR_BAD_REQUEST "BAD_REQUEST"' in header
+    assert '#define BALTAMATICA_MCP_ERROR_VARIABLE "VARIABLE_ERROR"' in header
 
 
 def test_bex_cmake_uses_baltamatica_sdk_helper() -> None:
@@ -49,4 +59,5 @@ def test_bex_plugin_documentation_covers_manual_workflow() -> None:
     assert "mcp_bridge(43141)" in docs
     assert "--backend bex" in docs
     assert "list_variables" in docs
-    assert "Deferred to PR8" in docs
+    assert "get_variable" in docs
+    assert "Still planned" in docs

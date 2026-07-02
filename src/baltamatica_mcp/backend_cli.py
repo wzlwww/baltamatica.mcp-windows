@@ -132,7 +132,7 @@ class CliEngine:
         return await asyncio.to_thread(self._run_cli_sync, argv)
 
     async def _execute_command(self, code: str) -> ExecutionResult:
-        process = await self._run_cli([self._resolve_executable(), "-nodesktop", "-s", code])
+        process = await self._run_cli(_build_cli_argv(self._resolve_executable(), code))
         output = _combine_output(process.stdout, process.stderr)
         artifacts = parse_artifacts(output)
         if process.returncode != 0:
@@ -195,6 +195,14 @@ def _combine_output(stdout: str | None, stderr: str | None) -> str:
     if output and error_output:
         return f"{output}\n{error_output}"
     return output or error_output
+
+
+def _build_cli_argv(executable: str, code: str) -> list[str]:
+    argv = [executable]
+    if os.name == "nt" and Path(executable).name.lower() == "baltamaticacli.exe":
+        argv.append("-nolauncher")
+    argv.extend(["-nodesktop", "-s", code])
+    return argv
 
 
 def _decode_process_output(output: bytes | None) -> str:

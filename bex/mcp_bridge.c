@@ -1,5 +1,5 @@
 /*
- * mcp_bridge.c - Minimal BEX bridge for baltamatica.mcp.
+ * mcp_bridge.c - BEX JSON-over-TCP bridge for baltamatica.mcp.
  *
  * Build from Baltamatica:
  *   bex "mcp_bridge.c"
@@ -8,8 +8,10 @@
  *   mcp_bridge              % listens on 127.0.0.1:31415
  *   mcp_bridge(43141)       % listens on 127.0.0.1:43141
  *
- * The PR7 bridge is intentionally small and blocking. Run it in a dedicated
- * Baltamatica session, then point the MCP server at the same host and port.
+ * The bridge is intentionally blocking. Run it in a dedicated Baltamatica
+ * session, then point the MCP server at the same host and port. It supports
+ * code execution, script execution, workspace clearing, variable listing,
+ * variable display output, status checks, and development shutdown.
  */
 
 #include "bex/bex.h"
@@ -44,7 +46,10 @@ typedef struct mcp_request_t {
     char method[BALTAMATICA_MCP_MAX_METHOD];
     char code[BALTAMATICA_MCP_MAX_CODE];
     char file_path[BALTAMATICA_MCP_MAX_PATH];
+    char name[BALTAMATICA_MCP_MAX_NAME];
 } mcp_request_t;
+
+static int g_mcp_bridge_port = BALTAMATICA_MCP_DEFAULT_PORT;
 
 static int mcp_socket_valid(mcp_socket_t socket_fd) {
     return socket_fd != MCP_INVALID_SOCKET;
@@ -254,6 +259,11 @@ static int mcp_parse_request(const char *line, mcp_request_t *request, char *err
             snprintf(error, error_size, "run_script requires params.file_path.");
             return 0;
         }
+    } else if (strcmp(request->method, BALTAMATICA_MCP_METHOD_GET_VARIABLE) == 0) {
+        if (!mcp_json_get_string(line, "name", request->name, sizeof(request->name))) {
+            snprintf(error, error_size, "get_variable requires params.name.");
+            return 0;
+        }
     }
     return 1;
 }
@@ -351,9 +361,347 @@ static void mcp_escape_baltamatica_string(const char *input, char *output, size_
     output[index] = '\0';
 }
 
+static int mcp_is_valid_variable_name(const char *name) {
+    size_t index;
+    if (!name || !name[0]) {
+        return 0;
+    }
+    if (!isalpha((unsigned char)name[0])) {
+        return 0;
+    }
+    for (index = 1; name[index]; ++index) {
+        unsigned char ch = (unsigned char)name[index];
+        if (!isalnum(ch) && ch != '_') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int mcp_variable_exists(const char *name) {
+    const char **names = NULL;
+    int name_count = 0;
+    int found = 0;
+    int index;
+
+    if (!mcp_is_valid_variable_name(name)) {
+        return 0;
+    }
+
+    bxGetVariableNames(&names, &name_count);
+    for (index = 0; names && index < name_count; ++index) {
+        if (strcmp(names[index], name) == 0) {
+            found = 1;
+            break;
+        }
+    }
+    if (names) {
+        bxFreeVariableNames(names);
+    }
+    return found;
+}
+
+static int mcp_lookup_variable(const char *name, bxArray **value) {
+    if (!value) {
+        return 1;
+    }
+    *value = NULL;
+    if (!mcp_variable_exists(name)) {
+        return 1;
+    }
+    return bxEvalIn("base", name, value);
+}
+
+static int mcp_lookup_existing_variable(const char *name, bxArray **value) {
+    if (!value) {
+        return 1;
+    }
+    *value = NULL;
+    if (!mcp_is_valid_variable_name(name)) {
+        return 1;
+    }
+    return bxEvalIn("base", name, value);
+}
+
+static int mcp_eval_command(const char *command) {
+    bxArray *input = bxCreateString(command);
+    const bxArray *inputs[1];
+    int status;
+
+    if (!input) {
+        return 1;
+    }
+    inputs[0] = input;
+    status = bxCallBaltamatica(0, NULL, 1, inputs, "eval");
+    bxDestroyArray(input);
+    return status;
+}
+
+static int mcp_read_status_flag(void) {
+    bxArray *value = NULL;
+    int failed = 1;
+
+    if (bxEvalIn("base", "baltamatica_mcp_status", &value) == 0 && value) {
+        failed = bxGetScalar(value) != 0.0;
+        bxDestroyArray(value);
+    }
+    mcp_eval_command("clear baltamatica_mcp_status");
+    return failed;
+}
+
+static int mcp_eval_checked(const char *command) {
+    char wrapped[BALTAMATICA_MCP_MAX_CODE + 128];
+
+    if (snprintf(
+            wrapped,
+            sizeof(wrapped),
+            "try, %s; baltamatica_mcp_status=0; catch, baltamatica_mcp_status=1; end",
+            command) >= (int)sizeof(wrapped)) {
+        return 1;
+    }
+    if (mcp_eval_command(wrapped) != 0) {
+        return 1;
+    }
+    return mcp_read_status_flag();
+}
+
+static const char *mcp_class_name(const bxArray *value) {
+    switch (bxGetClassID(value)) {
+    case bxDOUBLE_CLASS:
+        return "double";
+    case bxSINGLE_CLASS:
+        return "single";
+    case bxINT8_CLASS:
+        return "int8";
+    case bxINT16_CLASS:
+        return "int16";
+    case bxINT32_CLASS:
+        return "int32";
+    case bxINT64_CLASS:
+        return "int64";
+    case bxUINT8_CLASS:
+        return "uint8";
+    case bxUINT16_CLASS:
+        return "uint16";
+    case bxUINT32_CLASS:
+        return "uint32";
+    case bxUINT64_CLASS:
+        return "uint64";
+    case bxLOGICAL_CLASS:
+        return "logical";
+    case bxCHAR_CLASS:
+        return "char";
+    case bxSTRING_CLASS:
+        return "string";
+    case bxSTRUCT_CLASS:
+        return "struct";
+    case bxCELL_CLASS:
+        return "cell";
+    case bxTABLE_CLASS:
+        return "table";
+    case bxTIMETABLE_CLASS:
+        return "timetable";
+    case bxDATETIME_CLASS:
+        return "datetime";
+    case bxDURATION_CLASS:
+        return "duration";
+    case bxCALENDAR_DURATION_CLASS:
+        return "calendar_duration";
+    case bxCATEGORICAL_CLASS:
+        return "categorical";
+    default: {
+        const char *type_name = bxTypeCStr(value);
+        return type_name ? type_name : "unknown";
+    }
+    }
+}
+
+static void mcp_format_size(const bxArray *value, char *buffer, size_t buffer_size) {
+    baSize dimensions = bxGetNumberOfDimensions(value);
+    const baSize *sizes = bxGetDimensions(value);
+    size_t used = 0;
+    baSize index;
+
+    if (!buffer || buffer_size == 0) {
+        return;
+    }
+    buffer[0] = '\0';
+
+    if (dimensions <= 0 || !sizes) {
+        snprintf(
+            buffer,
+            buffer_size,
+            "%lldx%lld",
+            (long long)bxGetM(value),
+            (long long)bxGetN(value));
+        return;
+    }
+
+    for (index = 0; index < dimensions; ++index) {
+        int written = snprintf(
+            buffer + used,
+            used < buffer_size ? buffer_size - used : 0,
+            "%s%lld",
+            index == 0 ? "" : "x",
+            (long long)sizes[index]);
+        if (written < 0) {
+            break;
+        }
+        used += (size_t)written;
+        if (used >= buffer_size) {
+            buffer[buffer_size - 1] = '\0';
+            break;
+        }
+    }
+}
+
+static long long mcp_estimate_bytes(const bxArray *value) {
+    long long elements = (long long)bxGetNumberOfElements(value);
+    long long item_size;
+
+    switch (bxGetClassID(value)) {
+    case bxINT8_CLASS:
+    case bxUINT8_CLASS:
+    case bxLOGICAL_CLASS:
+        item_size = 1;
+        break;
+    case bxINT16_CLASS:
+    case bxUINT16_CLASS:
+        item_size = 2;
+        break;
+    case bxINT32_CLASS:
+    case bxUINT32_CLASS:
+    case bxSINGLE_CLASS:
+        item_size = 4;
+        break;
+    case bxINT64_CLASS:
+    case bxUINT64_CLASS:
+    case bxDOUBLE_CLASS:
+        item_size = 8;
+        break;
+    default:
+        item_size = 0;
+        break;
+    }
+
+    if (bxIsComplex(value)) {
+        item_size *= 2;
+    }
+    if (elements <= 0 || item_size <= 0) {
+        return 0;
+    }
+    return elements * item_size;
+}
+
+static void mcp_array_to_output(const bxArray *value, char *buffer, size_t buffer_size) {
+    baSize required;
+    const char *suffix = "\n... output truncated ...";
+    size_t suffix_length;
+
+    if (!buffer || buffer_size == 0) {
+        return;
+    }
+    buffer[0] = '\0';
+
+    required = bxArrayToCStr(value, BALTAMATICA_MCP_ARRAY_LINE_WIDTH, 0, NULL, 0) + 1;
+    if (required <= 1) {
+        return;
+    }
+
+    bxArrayToCStr(value, BALTAMATICA_MCP_ARRAY_LINE_WIDTH, 1, buffer, (baSize)buffer_size);
+    buffer[buffer_size - 1] = '\0';
+
+    if ((size_t)required <= buffer_size) {
+        return;
+    }
+
+    suffix_length = strlen(suffix);
+    if (buffer_size > suffix_length + 1) {
+        memcpy(buffer + buffer_size - suffix_length - 1, suffix, suffix_length + 1);
+    }
+}
+
+static void mcp_send_status(mcp_socket_t client_fd, const char *id) {
+    char number[32];
+    mcp_send_text(client_fd, "{\"id\":\"");
+    mcp_json_write_escaped(client_fd, id);
+    mcp_send_text(
+        client_fd,
+        "\",\"success\":true,\"output\":\"MCP bridge ready\",\"host\":\""
+        BALTAMATICA_MCP_DEFAULT_HOST "\",\"port\":");
+    snprintf(number, sizeof(number), "%d", g_mcp_bridge_port);
+    mcp_send_text(client_fd, number);
+    mcp_send_text(client_fd, ",\"artifacts\":[]}\n");
+}
+
+static void mcp_send_variable_list(mcp_socket_t client_fd, const char *id) {
+    const char **names = NULL;
+    int name_count = 0;
+    int emitted = 0;
+    int index;
+
+    bxGetVariableNames(&names, &name_count);
+
+    mcp_send_text(client_fd, "{\"id\":\"");
+    mcp_json_write_escaped(client_fd, id);
+    mcp_send_text(client_fd, "\",\"success\":true,\"output\":\"\",\"variables\":[");
+
+    for (index = 0; names && index < name_count && emitted < BALTAMATICA_MCP_MAX_VARIABLES; ++index) {
+        bxArray *value = NULL;
+        char size_text[128];
+        char bytes_text[64];
+        const char *class_name;
+
+        if (!mcp_is_valid_variable_name(names[index])) {
+            continue;
+        }
+        if (mcp_lookup_existing_variable(names[index], &value) != 0 || !value) {
+            continue;
+        }
+
+        mcp_format_size(value, size_text, sizeof(size_text));
+        class_name = mcp_class_name(value);
+        snprintf(bytes_text, sizeof(bytes_text), "%lld", mcp_estimate_bytes(value));
+
+        if (emitted > 0) {
+            mcp_send_text(client_fd, ",");
+        }
+        mcp_send_text(client_fd, "{\"name\":\"");
+        mcp_json_write_escaped(client_fd, names[index]);
+        mcp_send_text(client_fd, "\",\"size\":\"");
+        mcp_json_write_escaped(client_fd, size_text);
+        mcp_send_text(client_fd, "\",\"bytes\":");
+        mcp_send_text(client_fd, bytes_text);
+        mcp_send_text(client_fd, ",\"class_name\":\"");
+        mcp_json_write_escaped(client_fd, class_name ? class_name : "");
+        mcp_send_text(client_fd, "\",\"attributes\":\"\"}");
+
+        ++emitted;
+        bxDestroyArray(value);
+    }
+
+    if (names) {
+        bxFreeVariableNames(names);
+    }
+    mcp_send_text(client_fd, "]}\n");
+}
+
+static void mcp_send_variable_value(mcp_socket_t client_fd, const char *id, const char *output) {
+    mcp_send_text(client_fd, "{\"id\":\"");
+    mcp_json_write_escaped(client_fd, id);
+    mcp_send_text(client_fd, "\",\"success\":true,\"output\":\"");
+    mcp_json_write_escaped(client_fd, output ? output : "");
+    mcp_send_text(client_fd, "\",\"artifacts\":[]}\n");
+}
+
 static void mcp_handle_request(mcp_socket_t client_fd, const mcp_request_t *request, int *stop_server) {
+    if (strcmp(request->method, BALTAMATICA_MCP_METHOD_STATUS) == 0) {
+        mcp_send_status(client_fd, request->id);
+        return;
+    }
+
     if (strcmp(request->method, BALTAMATICA_MCP_METHOD_EXECUTE_CODE) == 0) {
-        int status = bxEvalString(request->code);
+        int status = mcp_eval_checked(request->code);
         if (status == 0) {
             mcp_send_success(client_fd, request->id, "");
         } else {
@@ -371,7 +719,7 @@ static void mcp_handle_request(mcp_socket_t client_fd, const mcp_request_t *requ
         char command[BALTAMATICA_MCP_MAX_PATH * 2 + 16];
         mcp_escape_baltamatica_string(request->file_path, escaped, sizeof(escaped));
         snprintf(command, sizeof(command), "run('%s')", escaped);
-        if (bxEvalString(command) == 0) {
+        if (mcp_eval_checked(command) == 0) {
             mcp_send_success(client_fd, request->id, "");
         } else {
             mcp_send_error(
@@ -384,7 +732,7 @@ static void mcp_handle_request(mcp_socket_t client_fd, const mcp_request_t *requ
     }
 
     if (strcmp(request->method, BALTAMATICA_MCP_METHOD_CLEAR_WORKSPACE) == 0) {
-        if (bxEvalString("clear") == 0) {
+        if (mcp_eval_command("clear") == 0) {
             mcp_send_success(client_fd, request->id, "");
         } else {
             mcp_send_error(
@@ -393,6 +741,39 @@ static void mcp_handle_request(mcp_socket_t client_fd, const mcp_request_t *requ
                 BALTAMATICA_MCP_ERROR_EVAL,
                 "Baltamatica rejected clear_workspace.");
         }
+        return;
+    }
+
+    if (strcmp(request->method, BALTAMATICA_MCP_METHOD_LIST_VARIABLES) == 0) {
+        mcp_send_variable_list(client_fd, request->id);
+        return;
+    }
+
+    if (strcmp(request->method, BALTAMATICA_MCP_METHOD_GET_VARIABLE) == 0) {
+        bxArray *value = NULL;
+        char output[BALTAMATICA_MCP_MAX_OUTPUT];
+
+        if (!mcp_is_valid_variable_name(request->name)) {
+            mcp_send_error(
+                client_fd,
+                request->id,
+                BALTAMATICA_MCP_ERROR_BAD_REQUEST,
+                "Invalid variable name.");
+            return;
+        }
+
+        if (mcp_lookup_variable(request->name, &value) != 0 || !value) {
+            mcp_send_error(
+                client_fd,
+                request->id,
+                BALTAMATICA_MCP_ERROR_VARIABLE,
+                "Variable lookup failed.");
+            return;
+        }
+
+        mcp_array_to_output(value, output, sizeof(output));
+        bxDestroyArray(value);
+        mcp_send_variable_value(client_fd, request->id, output);
         return;
     }
 
@@ -406,7 +787,7 @@ static void mcp_handle_request(mcp_socket_t client_fd, const mcp_request_t *requ
         client_fd,
         request->id,
         BALTAMATICA_MCP_ERROR_BAD_REQUEST,
-        "Unsupported BEX bridge method in PR7.");
+        "Unsupported BEX bridge method.");
 }
 
 static void mcp_handle_client(mcp_socket_t client_fd, int *stop_server) {
@@ -473,6 +854,9 @@ static int mcp_listen_loop(int port) {
         bxErrMsgTxt("Failed to listen on BEX bridge socket.");
         return 1;
     }
+
+    g_mcp_bridge_port = port;
+    bxPrintf("MCP bridge listening on %s:%d\n", BALTAMATICA_MCP_DEFAULT_HOST, port);
 
     while (!stop_server) {
         mcp_socket_t client_fd = accept(server_fd, NULL, NULL);

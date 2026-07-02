@@ -20,7 +20,7 @@
 - 📂 **管理脚本**：运行本地 `.m` 脚本文件
 - 🧹 **清空工作区**：重置计算环境
 
-**当前状态**：CLI 后端已经可用，支持执行代码、运行脚本、查询变量、读取变量和清空工作区。CLI 模式通过 `.mat` 状态文件在多次 MCP 调用之间保持工作区变量；BEX JSON 协议、Python TCP 客户端和最小 BEX 桥接源码已经就绪，BEX 变量读取与序列化仍在后续规划中。
+**当前状态**：CLI 后端已经可用，支持执行代码、运行脚本、查询变量、读取变量和清空工作区。CLI 模式通过 `.mat` 状态文件在多次 MCP 调用之间保持工作区变量；BEX JSON 协议、Python TCP 客户端和 BEX 桥接源码已经就绪，BEX 后端已支持执行代码、运行脚本、查询变量、读取变量、清空工作区、状态检查和开发用 shutdown。结构化/二进制矩阵传输仍在后续规划中。
 
 ---
 
@@ -56,8 +56,8 @@
 |:---|:---:|:---:|
 | `execute_code` | ✅ | ✅ `bxEvalString` |
 | `run_script` | ✅ | ✅ `run('...')` |
-| `list_variables` | ✅ `whos` 解析 | 规划中 |
-| `get_variable` | ✅ `disp()` 文本 | 规划中 |
+| `list_variables` | ✅ `whos` 解析 | ✅ SDK 变量列表 |
+| `get_variable` | ✅ `disp()` 文本 | ✅ `bxArrayToCStr` 文本 |
 | `clear_workspace` | ✅ | ✅ `clear` |
 | 工作区状态保持 | ✅ `.mat` 状态文件 | ✅ BEX 进程长连接 |
 | 图像/文件产物反馈 | ✅ 文件 artifact marker | 协议支持 artifact 列表 |
@@ -87,7 +87,7 @@ pip install -e .
 
 BEX JSON 协议见 [docs/bex-protocol.md](docs/bex-protocol.md)。Python 端已经包含
 `--backend bex` 客户端骨架，C 端最小桥接源码见 [docs/bex-plugin.md](docs/bex-plugin.md)。
-PR7 BEX 桥接支持 `execute_code`、`run_script` 和 `clear_workspace`，返回结构化成功/错误结果，但暂不捕获控制台输出；变量读取仍在规划中。日常稳定试用仍建议先使用 CLI 后端。
+BEX 桥接支持 `execute_code`、`run_script`、`clear_workspace`、`list_variables`、`get_variable`、`status` 和开发用 `shutdown`，返回结构化成功/错误结果。`execute_code` 暂不捕获通用控制台输出；变量显示通过 `get_variable` 返回 `bxArrayToCStr` 文本。Windows 已在 `C:\baltamatica\lib\baltamaticaCLI.exe`、`C:\baltamatica\lib\bex.exe` 和 VS Build Tools 环境下验证通过。
 
 ```bash
 python -m baltamatica_mcp --backend bex --bex-host 127.0.0.1 --bex-port 31415
@@ -216,8 +216,8 @@ baltamatica.mcp/
 |:---|:---|:---|:---:|:---:|
 | `execute_code` | `code: string` | 执行代码并返回控制台输出 | ✅ | ✅ 最小桥接 |
 | `run_script` | `file_path: string` | 运行 `.m` 脚本文件 | ✅ | ✅ 最小桥接 |
-| `list_variables` | — | 列出工作区所有变量（名称、类型、维度） | ✅ `whos` 解析 | 规划中 |
-| `get_variable` | `name: string` | 获取变量显示值 | ✅ `disp()` 文本 | 规划中 |
+| `list_variables` | — | 列出工作区所有变量（名称、类型、维度） | ✅ `whos` 解析 | ✅ SDK 变量列表 |
+| `get_variable` | `name: string` | 获取变量显示值 | ✅ `disp()` 文本 | ✅ `bxArrayToCStr` 文本 |
 | `clear_workspace` | — | 清空工作区状态 | ✅ | ✅ 最小桥接 |
 
 ### 文件产物反馈
@@ -258,7 +258,8 @@ fprintf('BALTAMATICA_ARTIFACT=/tmp/plot.png\n');
 
 ### 下一步
 
-- [ ] BEX 变量读取与序列化
+- [x] BEX 变量读取
+- [ ] BEX 结构化/二进制矩阵序列化
 - [ ] 发布与安装体验完善
 
 ---

@@ -62,6 +62,7 @@ def create_mcp_server(engine: BaltamaticaEngine | None = None) -> FastMCP:
             "Execute Baltamatica code and scripts through the configured scientific "
             "computing backend."
         ),
+        log_level="ERROR",
     )
 
     @mcp.tool()
